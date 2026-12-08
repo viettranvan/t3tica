@@ -1,3 +1,5 @@
+import contextlib
+import io
 import json
 import os
 import socket
@@ -127,6 +129,32 @@ class BridgeTest(unittest.TestCase):
             self.assertEqual(args[::2], ["--attachment"])
             self.assertEqual(Path(args[1]).read_text(), "contents")
             self.assertEqual(missing, ["missing.png"])
+
+    def test_run_finished_caps_background_wait(self):
+        bg, wait = {"pendingBackgroundTasks": ["t"]}, {"blockedOnThreadWait": True}
+        self.assertEqual(bridge.run_finished(False, {}, None, 0, 120), (False, None, ""))
+        self.assertEqual(bridge.run_finished(True, {}, None, 0, 120), (True, None, ""))
+        self.assertEqual(bridge.run_finished(True, bg, None, 10, 120), (False, 10, ""))
+        done, since, note = bridge.run_finished(True, bg, 10, 130, 120)
+        self.assertTrue(done and note and since == 10)
+        self.assertFalse(bridge.run_finished(True, bg, 10, 10_000, 0)[0])  # 0 = no limit
+        self.assertFalse(bridge.run_finished(True, wait, 10, 10_000, 120)[0])  # delegate waits are never cut
+
+    def test_run_end_keeps_prompts_typed_in_t3_mid_run(self):
+        state.link_thread_to_issue("mid", "issue-mid", last_synced_user_ordinal=1)
+        con = sqlite3.connect(T3_HOME / "userdata" / "statev2.sqlite")
+        rows = [(1, "u1", "user_message", '{"text":"[Multica-T3 Bridge · Follow-up]\\ngo"}'),
+                (2, "a1", "assistant_message", '{"text":"bridge answer"}'),
+                (3, "u2", "user_message", '{"text":"typed in T3"}'),
+                (4, "a2", "assistant_message", '{"text":"t3 answer"}')]
+        con.executemany("INSERT INTO orchestration_v2_projection_turn_items VALUES('mid',?,?,?,'completed','r',?)", rows)
+        con.commit()
+        con.close()
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(bridge.poll_t3_turn_items("mid", "m", {}, {}, [0]), "bridge answer")
+        bridge.record_reported_turns("mid", [])
+        self.assertEqual(state.read_links()["threads"]["mid"]["last_synced_user_ordinal"], 1)
+        self.assertEqual([m["text"] for m in state.get_new_user_messages("mid", 1)], ["typed in T3"])
 
     def test_dry_run_protocol(self):
         env = {**os.environ, "T3_BRIDGE_DRY_RUN": "1", "PYTHONPATH": str(Path(__file__).parents[1] / "src")}

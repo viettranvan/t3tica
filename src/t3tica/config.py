@@ -24,6 +24,7 @@ DEFAULTS: dict[str, Any] = {
     "agent_id": "",  # fallback Multica agent to mention on T3->Multica mirrors
     "agent_name": "",
     "interval": 1.5,  # seconds between watcher/lifecycle ticks
+    "bg_wait_timeout": 120,  # seconds a finished turn may wait on T3 background tasks (dev servers, watchers) before its Multica run ends; 0 = no limit
     "owner_only": True,  # agent mode: refuse tasks not started by the agent's owner (checked on this machine)
     "device": "",  # member mode: this machine's name for `t3 <device>: …`; "" = hostname
     "primary": False,  # member mode: this machine takes a bare `t3: …` on issues no machine has worked on yet

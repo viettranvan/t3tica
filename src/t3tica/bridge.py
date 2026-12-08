@@ -245,11 +245,16 @@ def poll_t3_turn_items(thread_id, model, seen, text_lens, seq, *, min_ordinal=0,
     for _ordinal, item_id, itype, istatus, row_run_id, raw in get_turn_items(thread_id, min_ordinal):
         if run_id_filter and row_run_id and row_run_id != run_id_filter:
             continue
-        if itype in ("user_message", "checkpoint", "thread_created"):
+        if itype in ("checkpoint", "thread_created"):
             continue
         try:
             p = json.loads(raw)
         except ValueError:
+            continue
+        if itype == "user_message":
+            # A prompt typed in T3 mid-run belongs to its own mirror run, which reports its answer.
+            if not run_id_filter and not (p.get("text") or "").startswith("[Multica-T3 Bridge"):
+                break
             continue
 
         if itype == "assistant_message":
@@ -344,18 +349,28 @@ def post_mirror_reply_comment(issue_id: str, parent_comment_id: str | None, repl
 
 
 def record_reported_turns(thread_id: str, newly_reported: list[str]) -> None:
-    latest_u = get_thread_latest_user_ordinal(thread_id)
-
+    # The sync cursor stays put: prompts typed in T3 while this run was active are still mirrored by the watcher.
     def _mutate(data: dict[str, Any]) -> None:
         e = data["threads"].get(thread_id)
         if not e:
             return
         e["reported_provider_turn_ids"] = sorted(set(e.get("reported_provider_turn_ids") or []) | set(newly_reported))
-        e["last_synced_user_ordinal"] = max(int(e.get("last_synced_user_ordinal") or 0), latest_u)
         e["bridge_sending_until"] = 0
         e["updated_at"] = time.time()
 
     update_links(_mutate)
+
+
+def run_finished(turn_done: bool, th: dict[str, Any], bg_since: float | None, now: float, timeout: float) -> tuple[bool, float | None, str]:
+    """(finished, bg_since, note). Background tasks hold the run only up to `timeout` s; a thread wait holds it always."""
+    if not turn_done or th.get("blockedOnThreadWait"):
+        return False, None, ""
+    if not th.get("pendingBackgroundTasks"):
+        return True, None, ""
+    bg_since = bg_since if bg_since is not None else now
+    if timeout > 0 and now - bg_since >= timeout:
+        return True, bg_since, f"Background task still running in T3; Multica run ended after waiting {int(timeout)}s for it."
+    return False, bg_since, ""
 
 
 def passthrough(argv: list[str]) -> int:
@@ -426,6 +441,7 @@ def main() -> int:
     last_assistant_text = ""
     stdin_eof = False
     warned_pending = False
+    bg_since: float | None = None
     agent_id = os.environ.get("MULTICA_AGENT_ID")
     agent_name = os.environ.get("MULTICA_AGENT_NAME")
 
@@ -560,13 +576,13 @@ def main() -> int:
             warned_pending = True
             log(f"WARNING threadId={thread_id} pendingRequestCount={th.get('pendingRequestCount')}")
         status = th.get("status")
-        waiting_bg = bool(th.get("pendingBackgroundTasks")) or bool(th.get("blockedOnThreadWait"))
         done = ("completed", "failed", "interrupted", "cancelled")
         if mirror_mode and mirror_run_id:
             rstatus = get_run_status(mirror_run_id)
-            finished, is_err = rstatus in done and not waiting_bg, rstatus != "completed"
+            turn_done, is_err = rstatus in done, rstatus != "completed"
         else:
-            finished, is_err = status in done and not th.get("activeRunId") and not waiting_bg, status != "completed"
+            turn_done, is_err = status in done and not th.get("activeRunId"), status != "completed"
+        finished, bg_since, bg_note = run_finished(turn_done, th, bg_since, time.monotonic(), float(CFG.get("bg_wait_timeout") or 0))
 
         if not finished:
             time.sleep(2.0)
@@ -584,6 +600,10 @@ def main() -> int:
             evidence = "Subagent results\n\n" + evidence
             _assistant(model, seq, [{"type": "text", "text": "\n\n" + evidence}])
             last_assistant_text = "\n\n".join(filter(None, [last_assistant_text, evidence]))
+        if bg_note:
+            log(f"BG TIMEOUT threadId={thread_id}: {bg_note}")
+            _assistant(model, seq, [{"type": "text", "text": "\n\n" + bg_note}])
+            last_assistant_text = "\n\n".join(filter(None, [last_assistant_text, bg_note]))
         if mirror_mode and mirror_issue_id and last_assistant_text:
             if not mirror_parent_comment_id and mirror_id_active:
                 mirror_parent_comment_id = ((read_links().get("mirror_requests") or {}).get(mirror_id_active) or {}).get("trigger_comment_id")

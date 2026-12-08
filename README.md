@@ -83,6 +83,7 @@ Update: `uv tool upgrade t3tica && t3tica setup` (Enter through the prompts to k
 | `device` | hostname | member mode: `t3 <device>: …` sends work to this machine |
 | `primary` | `false` | member mode: this machine takes a bare `t3: …` on issues no machine worked on yet |
 | `poll_seconds` | `10` | member mode: Multica comment poll interval |
+| `bg_wait_timeout` | `120` | seconds a finished T3 turn may wait on background tasks (dev servers, watchers) before its Multica run ends with a note; `0` = no limit. Waits on delegated threads are never cut |
 | `profile` | `""` | multica `--profile` |
 | `lifecycle` | `follow-t3` | `follow-t3` or `always` |
 | `provider`, `model`, `options` | `claudeAgent`, `claude-opus-5-5`, `[]` | T3 provider/model/`--option k=v` for new threads |
