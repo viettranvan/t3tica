@@ -136,6 +136,11 @@ def sync_t3_to_multica(cfg: dict[str, Any]) -> None:
 
 def _send_to_t3(cfg: dict[str, Any], issue: dict[str, Any], comment_id: str, text: str, comments: list[dict[str, Any]]) -> None:
     ident = issue.get("identifier") or issue["id"]
+    if state.issue_closed(issue):
+        _post(cfg, issue["id"], f"t3tica: {ident} is {issue.get('status')}, so this was not sent to T3 Code. Reopen the issue to continue.",
+              parent=comment_id, key=f"t3tica-closed-{comment_id}")
+        log(f"Not sending comment {comment_id}: {ident} is {issue.get('status')}")
+        return
     tid = state.thread_for_comment(issue["id"], comment_id, comments)
     header = f"{FROM_MULTICA} · {ident}]\n"
     if tid:
@@ -170,7 +175,7 @@ def poll_multica(cfg: dict[str, Any]) -> None:
     until = (datetime.now(timezone.utc) + timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
     # shortcut: first 100 updated issues only; page with --offset if a workspace sees >100 updates per poll.
     res = run_multica(cfg, ["issue", "list", "--updated-since", since, "--updated-until", until, "--limit", "100",
-                            "--output", "json", "--fields", "id,identifier,updated_at"]) or {}
+                            "--output", "json", "--fields", "id,identifier,updated_at,status,status_category"]) or {}
     issues = res.get("issues") or []
     if not issues:
         return

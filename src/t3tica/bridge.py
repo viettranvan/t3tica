@@ -26,6 +26,7 @@ from .state import (
     get_thread_latest_user_ordinal,
     get_thread_max_ordinal,
     get_turn_items,
+    issue_closed,
     link_thread_to_issue,
     read_links,
     subagent_results,
@@ -508,6 +509,12 @@ def main() -> int:
 
             issue_id = extract_issue_id(text)
             meta = fetch_issue_meta(issue_id)
+            if issue_closed(meta):
+                log(f"REFUSED: {meta.get('identifier')} is {meta.get('status')}")
+                emit({"type": "result", "subtype": "error_during_execution", "is_error": True,
+                      "duration_ms": int((time.monotonic() - start_ts) * 1000),
+                      "result": f"Refused by t3tica: {meta.get('identifier')} is {meta.get('status')}. Reopen the issue to continue in T3 Code."})
+                return 1
             combined = "\n".join(str(meta.get(k) or "") for k in ("identifier", "title", "description")) + "\n" + text
             proj_id = resolve_project_id(combined, CFG.get("project_map") or {}, CFG.get("default_project_id") or "")
             subagent_note = build_subagent_override_note()

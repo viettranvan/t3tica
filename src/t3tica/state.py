@@ -286,6 +286,24 @@ def link_thread_to_issue(
     update_links(_mutate)
 
 
+def issue_closed(issue: dict[str, Any]) -> bool:
+    """Done or cancelled, including custom statuses in those categories (e.g. `staging_passed` is in_progress)."""
+    return (issue.get("status_category") or issue.get("status")) in ("done", "cancelled")
+
+
+def unlink_thread(thread_id: str) -> bool:
+    """Stop syncing this thread. If it was the issue's primary, another linked thread takes over. False if not linked."""
+    def _mutate(d: dict[str, Any]) -> bool:
+        e = d["threads"].pop(thread_id, None)
+        heir = next((t for t, i in d["threads"].items() if e and i.get("issue_id") == e.get("issue_id")), None)
+        for k in (e or {}).get("issue_id"), (e or {}).get("issue_identifier"):
+            if k and d["issues"].get(k) == thread_id:
+                d["issues"].pop(k) if heir is None else d["issues"].__setitem__(k, heir)
+        return e is not None
+
+    return bool(update_links(_mutate))
+
+
 def remember_comment_thread(comment_id: str | None, thread_id: str) -> None:
     """Replies under this comment (a prompt posted from that T3 thread) go back to that thread."""
     if not comment_id:

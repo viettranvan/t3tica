@@ -19,7 +19,7 @@ SKILL_NAME = "multica-issue-context"
 SKILL_DIRS = (".claude/skills", ".codex/skills", ".cursor/skills", ".gemini/skills", ".gemini/antigravity/skills")
 SKILL = """---
 name: multica-issue-context
-description: Load a Multica issue before working on it. Use when the user's message starts with `multica <ISSUE-KEY>` (also `@multica`, `/multica`, `#multica`, `multica:`), e.g. `multica ABC-36 fix the login bug`.
+description: Load a Multica issue before working on it. Use when the user's message starts with `multica <ISSUE-KEY>` (also `@multica`, `/multica`, `#multica`, `multica:`), e.g. `multica ABC-36 fix the login bug`, or is `multica done`.
 ---
 
 # Multica issue context
@@ -36,6 +36,8 @@ Use its title, description and discussion as the task's context. The request is 
 - Read only. Do not post comments or change the issue unless the user asks: t3tica already mirrors this thread's prompts and answers to the issue.
 - In later messages of the same thread, fetch again only when the user asks about new activity on the issue.
 - If a command fails (not logged in, unknown key), say so in one line and continue with the message as given.
+- If the issue's status is done or cancelled, t3tica does not sync this thread: say so in one line (reopen the issue to sync), then do the request.
+- `multica done` on its own: t3tica has stopped syncing this thread with its issue. Reply only with one line saying so (`multica <ISSUE-KEY>` links it again). Do nothing else.
 """
 
 
@@ -251,15 +253,7 @@ def cmd_projects(_args: argparse.Namespace) -> int:
 
 
 def cmd_unlink(args: argparse.Namespace) -> int:
-    def _mutate(d: dict[str, Any]) -> bool:
-        e = d["threads"].pop(args.thread_id, None)
-        heir = next((t for t, i in d["threads"].items() if e and i.get("issue_id") == e.get("issue_id")), None)
-        for k in (e or {}).get("issue_id"), (e or {}).get("issue_identifier"):
-            if k and d["issues"].get(k) == args.thread_id:
-                d["issues"].pop(k) if heir is None else d["issues"].__setitem__(k, heir)  # a side thread becomes primary
-        return e is not None
-
-    print("Unlinked." if state.update_links(_mutate) else "Thread was not linked.")
+    print("Unlinked." if state.unlink_thread(args.thread_id) else "Thread was not linked.")
     return 0
 
 

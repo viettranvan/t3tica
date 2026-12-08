@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from . import config, member
-from .watcher import link_started_threads, log, process_linked_threads
+from .watcher import link_started_threads, log, process_linked_threads, unlink_closed_issues
 
 LABEL = "dev.t3tica"
 OTHER_PROVIDERS = ("AMP ANTIGRAVITY CODEARTS CODEBUDDY CODEX COPILOT CURSOR DEVECO DEVIN DIM DROID DSH GROK HERMES KIMI KIRO MCODE "
@@ -75,7 +75,7 @@ def run() -> int:
     is_member = cfg.get("mode") == "member"
     log(f"t3tica run: mode={cfg.get('mode')} profile={cfg['profile'] or '(default)'} lifecycle={cfg['lifecycle']}")
     daemon: subprocess.Popen | None = None
-    retry_at = next_poll = 0.0
+    retry_at = next_poll = next_status_check = 0.0
     was_up = None
     try:
         while not stop:
@@ -83,6 +83,12 @@ def run() -> int:
             if up != was_up:
                 log("T3 Code is running" if up else "T3 Code is not running; sync paused")
                 was_up = up
+            if up and time.time() >= next_status_check:
+                next_status_check = time.time() + 60
+                try:
+                    unlink_closed_issues(cfg)
+                except Exception as exc:
+                    log(f"issue status check error: {exc}")
             if up and is_member:  # no agent, no daemon: t3tica posts as you
                 try:
                     link_started_threads(cfg)

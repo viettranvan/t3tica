@@ -51,6 +51,9 @@ Multica server ──run──▶ multica daemon ──spawns──▶ t3tica-br
 - **Several threads on one issue**: the first linked thread is the issue's primary thread; later ones are side threads.
   A Multica reply in the comment chain under a prompt posted from a side thread goes to that side thread; every other
   comment or run goes to the primary. `t3tica link` makes a thread primary; `t3tica list` shows each thread's role.
+- **Stop syncing**: type `multica done` in a linked thread to unlink it (that prompt is not synced). When an issue moves to
+  done or cancelled (status category, so custom statuses count), every thread on it is unlinked within a minute; new runs
+  and `t3:` comments on it are refused with a reply, and `multica <KEY>` does not link it. Reopen the issue to continue.
 - **`t3tica run`** is the one long-running process (both modes); in agent mode it supervises `multica daemon start --foreground` with
   `MULTICA_CLAUDE_PATH` set, and runs the watcher. With `"lifecycle": "follow-t3"` (default) the daemon only
   runs while the T3 Code server is up, so starting T3 starts the bridge; `"always"` keeps it up regardless.

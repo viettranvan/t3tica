@@ -27,6 +27,8 @@ def run_multica(cfg: dict[str, Any], args: list[str], *, stdin_text: str | None 
 
 # `multica ABC-35 fix the login bug` (also `@multica`, `/multica`, `#multica`, `multica:`) typed in an unlinked T3 thread.
 START_RE = re.compile(r"^\s*[@/#]?multica\b[:\s]+([A-Za-z][A-Za-z0-9]*-\d+|[0-9a-f]{8}-[0-9a-f-]{27})\b", re.IGNORECASE)
+# `multica done` on its own, typed in a linked thread: stop syncing that thread.
+DONE_RE = re.compile(r"^\s*[@/#]?multica\b[:\s]+done\s*[.!]?\s*$", re.IGNORECASE)
 
 
 def find_agent(cfg: dict[str, Any], ref: str) -> dict[str, Any] | None:
@@ -42,10 +44,19 @@ def link_started_threads(cfg: dict[str, Any]) -> None:
         update_links(lambda d: d.__setitem__("scan_rowid", top))
         return
     for msg in state.user_messages_after_rowid(seen):
+        if DONE_RE.match(msg["text"]):  # runs before the mirror pass, so this prompt itself is never synced
+            ident = (links["threads"].get(msg["thread_id"]) or {}).get("issue_identifier")
+            if state.unlink_thread(msg["thread_id"]):
+                links = read_links()
+                log(f"Unlinked T3 thread {msg['thread_id']} from {ident} (`multica done`)")
+            continue
         m = START_RE.match(msg["text"])
         if m and msg["thread_id"] not in links["threads"]:
             try:
                 issue = run_multica(cfg, ["issue", "get", m[1], "--output", "json"])
+                if state.issue_closed(issue):
+                    log(f"Not linking T3 thread {msg['thread_id']}: {issue.get('identifier')} is {issue.get('status')}")
+                    continue
                 agent = {"id": None, "name": None}  # member mode: you post the comments yourself
                 if cfg.get("mode") != "member":
                     agent = (find_agent(cfg, issue["assignee_id"]) if issue.get("assignee_type") == "agent" else None) or \
@@ -62,6 +73,27 @@ def link_started_threads(cfg: dict[str, Any]) -> None:
                 log(f"Cannot start {m[1]} from T3 thread {msg['thread_id']}: {exc}")
     if top > seen:  # rows past `top` are rechecked next tick; linked threads are skipped
         update_links(lambda d: d.__setitem__("scan_rowid", top))
+
+
+def unlink_closed_issues(cfg: dict[str, Any]) -> None:
+    """Stop syncing every thread of an issue that is done or cancelled; `multica <KEY>` links a thread again once it reopens."""
+    threads = read_links().get("threads") or {}
+    for issue_id in {i.get("issue_id") for i in threads.values()} - {None, ""}:
+        try:
+            issue = run_multica(cfg, ["issue", "get", issue_id, "--output", "json"]) or {}
+        except subprocess.CalledProcessError as exc:
+            if "not found" not in (exc.stderr or "").lower():  # network or auth trouble: keep the links
+                log(f"Cannot check status of issue {issue_id}: {(exc.stderr or str(exc)).strip()[:200]}")
+                continue
+            issue = {"status": "deleted", "status_category": "cancelled"}
+        except Exception as exc:
+            log(f"Cannot check status of issue {issue_id}: {exc}")
+            continue
+        if state.issue_closed(issue):
+            tids = [t for t, i in threads.items() if i.get("issue_id") == issue_id]
+            for tid in tids:
+                state.unlink_thread(tid)
+            log(f"Unlinked {issue.get('identifier') or issue_id} ({issue.get('status')}): threads {', '.join(tids)}")
 
 
 def has_active_issue_run(cfg: dict[str, Any], issue_id: str) -> bool:

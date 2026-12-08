@@ -258,6 +258,47 @@ class StartFromT3Test(unittest.TestCase):
         self.assertEqual((link["issue_id"], link["agent_name"], link["last_synced_user_ordinal"]), ("iss-35", "bot", 7000000))
         self.assertEqual(state.get_new_user_messages("fresh", 7000000)[0]["ordinal"], 7000001)
 
+    def test_done_unlinks_thread_and_closed_issues_stop_syncing(self):
+        from unittest import mock
+        self.assertTrue(watcher.DONE_RE.match("@multica: Done."))
+        self.assertIsNone(watcher.DONE_RE.match("multica done with login, now fix X"))
+        con = sqlite3.connect(T3_HOME / "userdata" / "statev2.sqlite")
+        con.executemany("INSERT INTO orchestration_v2_projection_threads(thread_id, payload_json) VALUES(?, '{}')", [("t-done",), ("t-side",)])
+        con.commit()
+        issues = {"iss-closed": {"id": "iss-closed", "identifier": "ABC-62", "status": "shipped", "status_category": "done"},
+                  "ABC-61": {"id": "iss-61", "identifier": "ABC-61", "status": "cancelled"},
+                  "iss-open": {"id": "iss-open", "status": "staging_passed", "status_category": "in_progress"}}
+        def fake(cfg, args, **kw):
+            if args[2] in ("iss-gone", "iss-flaky"):
+                raise subprocess.CalledProcessError(4 if args[2] == "iss-gone" else 1, args,
+                                                    stderr="The requested resource was not found." if args[2] == "iss-gone" else "timeout")
+            return issues.get(args[2], {})
+        with mock.patch.object(watcher, "run_multica", side_effect=fake):
+            watcher.link_started_threads(config.load())  # watermark
+            state.link_thread_to_issue("t-done", "iss-d", issue_identifier="ABC-60")
+            state.link_thread_to_issue("t-side", "iss-d", issue_identifier="ABC-60")
+            con.execute("INSERT INTO orchestration_v2_projection_turn_items VALUES('t-done',9000001,'u9','user_message','completed','r9','{\"text\":\"multica done\"}')")
+            con.execute("INSERT INTO orchestration_v2_projection_turn_items VALUES('t-new',1,'u10','user_message','completed','r10','{\"text\":\"multica ABC-61 why?\"}')")
+            con.commit()
+            con.close()
+            watcher.link_started_threads(config.load())
+            d = state.read_links()
+            self.assertNotIn("t-done", d["threads"])
+            self.assertEqual(d["issues"]["ABC-60"], "t-side")  # the side thread takes over
+            self.assertNotIn("t-new", d["threads"])  # cancelled issue: not linked
+
+            state.link_thread_to_issue("t-c1", "iss-closed", issue_identifier="ABC-62")
+            state.link_thread_to_issue("t-o1", "iss-open", issue_identifier="ABC-63")
+            state.link_thread_to_issue("t-g1", "iss-gone", issue_identifier="ABC-64")
+            state.link_thread_to_issue("t-f1", "iss-flaky", issue_identifier="ABC-65")
+            watcher.unlink_closed_issues(config.load())
+        d = state.read_links()
+        self.assertNotIn("t-g1", d["threads"])  # issue deleted on Multica
+        self.assertIn("t-f1", d["threads"])  # transient error: keep
+        self.assertNotIn("t-c1", d["threads"])
+        self.assertNotIn("ABC-62", d["issues"])
+        self.assertIn("t-o1", d["threads"])
+
 
 CFG = {"device": "mac", "primary": True}
 
@@ -295,6 +336,13 @@ class MemberModeTest(unittest.TestCase):
 
     def posts(self):
         return [(a, t) for a, t in self.calls if a[:3] == ["issue", "comment", "add"] and a[3] == "iss-m"]
+
+    def test_closed_issue_is_not_sent_to_t3(self):
+        member._send_to_t3(CFG, {"id": "iss-m", "identifier": "ABC-9", "status": "done"}, "c9", "fix it", [])
+        self.assertEqual(self.sent, [])
+        (args, body), = self.posts()
+        self.assertEqual(args[args.index("--parent") + 1], "c9")
+        self.assertIn("ABC-9 is done", body)
 
     def test_member_round_trip(self):
         self.db(("INSERT INTO orchestration_v2_projection_threads(thread_id, payload_json) VALUES('mt', '{}')",),
